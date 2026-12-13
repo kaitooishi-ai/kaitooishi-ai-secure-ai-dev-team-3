@@ -7,7 +7,7 @@
 """
 from conftest import login
 
-NEW_PASSWORD = "new-alice-pass"
+NEW_PASSWORD = "new-alice-pass"  # pragma: allowlist secret（テスト用の値。誤検知として除外）
 
 
 def test_正しいパスワードならログインできる(client):

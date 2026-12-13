@@ -1,3 +1,2 @@
 flask>=3.0
 requests>=2.31
-jp-zipcode-api>=1.2
