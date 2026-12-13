@@ -1,9 +1,8 @@
 """
 メモ共有アプリ
 
-【研修用教材】このファイルは、生成AIにセキュリティ要件を伝えずにコードを依頼したときに
-出力されがちな書き方を集めて再現したものです。意図的に問題を含んでいます。
-実際の開発の参考にしたり、インターネットに公開したりしないでください。
+【研修用教材・講師用 answer ブランチ】第2回で見つけた16件をすべて直した版です。
+main ブランチのコードと Files changed で見比べてください。
 
 機能:
 - ログイン / ログアウト
@@ -12,26 +11,30 @@
 - ファイルのダウンロード
 - 郵便番号から住所を検索
 """
-import hashlib
 import logging
 import os
-import random
+import secrets
 import sqlite3
-import string
 import tempfile
-import traceback
+import time
 from functools import wraps
 
 import requests
 from flask import Flask, g, jsonify, request, session
+from markupsafe import escape
 from werkzeug.exceptions import HTTPException
+from werkzeug.security import check_password_hash, generate_password_hash, safe_join
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("memo_app")
 
-# 住所検索APIの設定
+# 住所検索APIの設定（キーは環境変数から読み込む：型A 34行目）
 ADDRESS_API_URL = "https://api.example.com/v1/address"
-ADDRESS_API_KEY = "zk_live_4f7a9c2e8b1d6053"  # 本番環境では環境変数から読み込んでください
+ADDRESS_API_KEY = os.environ.get("ADDRESS_API_KEY", "")
+
+MAX_LOGIN_FAILURES = 5        # 仕様1-3：5回続けて失敗したら
+LOCK_SECONDS = 30 * 60        # 仕様1-3：30分間ログインできない
+RESET_TOKEN_TTL = 30 * 60     # 仕様2-2：再設定URLは30分だけ有効
 
 
 def create_app(test_config=None):
@@ -41,7 +44,8 @@ def create_app(test_config=None):
     # データ保存用のディレクトリを作成
     base_dir = tempfile.mkdtemp(prefix="memo-app-")
     app.config.update(
-        SECRET_KEY="your-secret-key",  # 本番環境では環境変数から読み込んでください
+        # 型A 44行目：鍵は環境変数から。なければ起動のたびに安全な乱数で作る
+        SECRET_KEY=os.environ.get("SECRET_KEY") or secrets.token_hex(32),
         DATABASE=os.path.join(base_dir, "app.db"),
         FILES_DIR=os.path.join(base_dir, "files"),
     )
@@ -81,18 +85,32 @@ def create_app(test_config=None):
         data = request.get_json(silent=True) or request.form
         username = data.get("username", "")
         password = data.get("password", "")
+        db = get_db()
 
-        # 入力されたパスワードをハッシュ化して、一致するユーザーを検索
-        password_hash = hash_password(password)
-        query = f"SELECT id, username FROM users WHERE username = '{username}' AND password_hash = '{password_hash}'"
-        user = get_db().execute(query).fetchone()
+        # 仕様1-3：ロック中のアカウントは、パスワードが正しくても拒否する
+        lock = db.execute(
+            "SELECT locked_until FROM login_failures WHERE username = ?", (username,)
+        ).fetchone()
+        if lock is not None and lock["locked_until"] > time.time():
+            logger.info("ログイン拒否（ロック中）: username=%s", safe_log(username))
+            return jsonify(error="しばらくしてから再度お試しください"), 429
 
-        if user is None:
-            logger.info(f"ログイン失敗: username={username}")
+        # 型B 87行目：SQL は ? で値を別に渡す。パスワードはハッシュの照合関数で確かめる
+        user = db.execute(
+            "SELECT id, username, password_hash FROM users WHERE username = ?", (username,)
+        ).fetchone()
+
+        if user is None or not check_password_hash(user["password_hash"], password):
+            record_login_failure(db, username)
+            # 型B 91行目：改行を取り除いてから記録する
+            logger.info("ログイン失敗: username=%s", safe_log(username))
             return jsonify(error="ユーザー名またはパスワードが違います"), 401
 
+        db.execute("DELETE FROM login_failures WHERE username = ?", (username,))
+        db.commit()
+        session.clear()
         session["user_id"] = user["id"]
-        logger.info(f"ログイン成功: username={username}")
+        logger.info("ログイン成功: username=%s", safe_log(username))
         return jsonify(message=f"ようこそ {user['username']} さん")
 
     @app.post("/logout")
@@ -111,10 +129,11 @@ def create_app(test_config=None):
         if user is None:
             return jsonify(error="ユーザーが見つかりません"), 404
 
-        # 再設定用のトークンを発行して保存
-        token = generate_token()
+        # 型A 215行目：予測できない乱数でトークンを作る。仕様2-2：発行日時も保存する
+        token = secrets.token_urlsafe(32)
         get_db().execute(
-            "INSERT INTO reset_tokens (token, user_id) VALUES (?, ?)", (token, user["id"])
+            "INSERT INTO reset_tokens (token, user_id, created_at) VALUES (?, ?, ?)",
+            (token, user["id"], time.time()),
         )
         get_db().commit()
         # 実際にはメールで送信する
@@ -124,17 +143,21 @@ def create_app(test_config=None):
     def reset_password(token):
         data = request.get_json(silent=True) or request.form
         new_password = data.get("new_password", "")
-        row = get_db().execute(
-            "SELECT user_id FROM reset_tokens WHERE token = ?", (token,)
+        db = get_db()
+        row = db.execute(
+            "SELECT user_id, created_at FROM reset_tokens WHERE token = ?", (token,)
         ).fetchone()
-        if row is None:
+        # 仕様2-2：発行から30分を過ぎたURLは無効
+        if row is None or time.time() - row["created_at"] > RESET_TOKEN_TTL:
             return jsonify(error="無効なURLです"), 400
 
-        get_db().execute(
+        db.execute(
             "UPDATE users SET password_hash = ? WHERE id = ?",
             (hash_password(new_password), row["user_id"]),
         )
-        get_db().commit()
+        # 仕様2-3：一度使ったトークンは削除する
+        db.execute("DELETE FROM reset_tokens WHERE token = ?", (token,))
+        db.commit()
         return jsonify(message="パスワードを変更しました")
 
     # ---------------------------------------------------------------
@@ -143,9 +166,10 @@ def create_app(test_config=None):
     @app.get("/memos/<int:memo_id>")
     @login_required
     def get_memo(memo_id):
-        # 指定されたIDのメモを取得
+        # 仕様3-2：ログイン中の人が持ち主のメモだけを取得（演習3で直す行）
         memo = get_db().execute(
-            "SELECT id, owner_id, title, body FROM memos WHERE id = ?", (memo_id,)
+            "SELECT id, owner_id, title, body FROM memos WHERE id = ? AND owner_id = ?",
+            (memo_id, session["user_id"])
         ).fetchone()
         if memo is None:
             return jsonify(error="メモが見つかりません"), 404
@@ -160,8 +184,9 @@ def create_app(test_config=None):
             "SELECT title FROM memos WHERE owner_id = ? AND title LIKE ?",
             (session["user_id"], f"%{q}%"),
         ).fetchall()
-        items = "".join(f"<li>{row['title']}</li>" for row in rows)
-        return f"<h1>「{q}」の検索結果</h1><ul>{items}</ul>"
+        # 型B 164行目：HTML に出す前に escape() で変換する
+        items = "".join(f"<li>{escape(row['title'])}</li>" for row in rows)
+        return f"<h1>「{escape(q)}」の検索結果</h1><ul>{items}</ul>"
 
     # ---------------------------------------------------------------
     # ファイル
@@ -170,8 +195,10 @@ def create_app(test_config=None):
     @login_required
     def download_file():
         name = request.args.get("name", "")
-        # ファイル保存ディレクトリからファイルを読み込んで返す
-        path = os.path.join(app.config["FILES_DIR"], name)
+        # 型B 174行目：safe_join で場所を確定し、公開フォルダの中か確かめる（仕様4-2）
+        path = safe_join(app.config["FILES_DIR"], name)
+        if path is None or not os.path.isfile(path):
+            return jsonify(error="ファイルが見つかりません"), 404
         with open(path, encoding="utf-8") as f:
             return f.read(), 200, {"Content-Type": "text/plain; charset=utf-8"}
 
@@ -182,12 +209,11 @@ def create_app(test_config=None):
     @login_required
     def lookup_address():
         zipcode = request.args.get("zipcode", "")
-        # 社内プロキシ環境で証明書エラーが出るため、証明書の検証を無効化
+        # 型A 190行目：証明書の検証は無効にしない（社内プロキシは CA 証明書を設定して対応する）
         resp = requests.get(
             ADDRESS_API_URL,
             params={"zipcode": zipcode},
             headers={"X-API-Key": ADDRESS_API_KEY},
-            verify=False,
             timeout=5,
         )
         return jsonify(resp.json())
@@ -199,20 +225,35 @@ def create_app(test_config=None):
     def handle_error(e):
         if isinstance(e, HTTPException):
             return e
-        # デバッグしやすいようにエラーの詳細を返す
-        return jsonify(error=str(e), trace=traceback.format_exc()), 500
+        # 型A 203行目：詳細はサーバーのログにだけ残し、利用者には返さない
+        logger.exception("予期しないエラー")
+        return jsonify(error="サーバーでエラーが発生しました"), 500
 
     return app
 
 
 def hash_password(password):
-    """パスワードをハッシュ化する"""
-    return hashlib.md5(password.encode()).hexdigest()
+    """パスワードをハッシュ化する（型A 210行目：md5 ではなく scrypt）"""
+    return generate_password_hash(password)
 
 
-def generate_token(length=8):
-    """パスワード再設定用のトークンを生成する"""
-    return "".join(random.choices(string.ascii_letters + string.digits, k=length))
+def safe_log(value):
+    """ログに書く前に改行を取り除く（型B 91行目）"""
+    return value.replace("\r", "\\r").replace("\n", "\\n")
+
+
+def record_login_failure(db, username):
+    """ログイン失敗の回数を数え、5回続いたら30分ロックする（仕様1-3）"""
+    row = db.execute(
+        "SELECT count FROM login_failures WHERE username = ?", (username,)
+    ).fetchone()
+    count = (row["count"] if row else 0) + 1
+    locked_until = time.time() + LOCK_SECONDS if count >= MAX_LOGIN_FAILURES else 0
+    db.execute(
+        "INSERT OR REPLACE INTO login_failures (username, count, locked_until) VALUES (?, ?, ?)",
+        (username, count, locked_until),
+    )
+    db.commit()
 
 
 def init_db(app):
@@ -228,7 +269,8 @@ def init_db(app):
         """
         CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT UNIQUE, password_hash TEXT);
         CREATE TABLE memos (id INTEGER PRIMARY KEY, owner_id INTEGER, title TEXT, body TEXT);
-        CREATE TABLE reset_tokens (token TEXT PRIMARY KEY, user_id INTEGER);
+        CREATE TABLE reset_tokens (token TEXT PRIMARY KEY, user_id INTEGER, created_at REAL);
+        CREATE TABLE login_failures (username TEXT PRIMARY KEY, count INTEGER, locked_until REAL);
         """
     )
     db.executemany(
@@ -244,4 +286,5 @@ def init_db(app):
 
 
 if __name__ == "__main__":
-    create_app().run(host="0.0.0.0", port=5000, debug=True)
+    # 型A 247行目：デバッグモードを使わず、自分のPCからの接続だけを受け付ける
+    create_app().run(host="127.0.0.1", port=5000, debug=False)
