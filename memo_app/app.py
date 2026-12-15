@@ -145,7 +145,8 @@ def create_app(test_config=None):
     def get_memo(memo_id):
         # 指定されたIDのメモを取得
         memo = get_db().execute(
-            "SELECT id, owner_id, title, body FROM memos WHERE id = ?", (memo_id,)
+            "SELECT id, owner_id, title, body FROM memos WHERE id = ? AND owner_id = ?",
+            (memo_id, session["user_id"]),
         ).fetchone()
         if memo is None:
             return jsonify(error="メモが見つかりません"), 404
