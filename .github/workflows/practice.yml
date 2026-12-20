@@ -1,0 +1,13 @@
+name: practice
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+permissions: {}
+jobs:
+  greet:
+    runs-on: ubuntu-latest
+    steps:
+      - name: PRのタイトルを表示
+        run: echo "${PR_TITLE}"
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
