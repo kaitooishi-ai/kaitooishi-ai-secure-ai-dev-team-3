@@ -1,0 +1,17 @@
+# ハンズオン②で使う検査ワークフロー
+# 置き場所：自分のブランチの .github/workflows/lint.yml
+# checkout の行の「v6」を、ハンズオン①でメモした40文字のハッシュに書き換えてください。
+name: lint-workflows
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  actionlint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - run: |
+          URL=https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash
+          bash <(curl -sSfL "$URL")
+      - run: ./actionlint -color .github/workflows/practice.yml
