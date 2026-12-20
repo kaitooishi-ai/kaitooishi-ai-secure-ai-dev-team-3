@@ -1,4 +1,4 @@
-# ハンズオン②で使う検査ワークフロー
+# ハンズオン①で使う検査ワークフロー
 # 置き場所：自分のブランチの .github/workflows/lint.yml
 # checkout はコミットハッシュで固定済みです（v6.1.0）。そのままコミットしてください。
 name: lint-workflows
