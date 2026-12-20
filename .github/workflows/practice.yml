@@ -2,6 +2,7 @@ name: practice
 on:
   pull_request:
     types: [opened, synchronize, reopened, edited]
+permissions: {}
 jobs:
   greet:
     runs-on: ubuntu-latest
