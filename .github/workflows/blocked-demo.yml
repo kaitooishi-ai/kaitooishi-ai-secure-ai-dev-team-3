@@ -1,0 +1,14 @@
+# デモ専用：GitHub製以外のアクションを1つだけ使う
+name: blocked-demo
+on:
+  pull_request:
+permissions: {}
+jobs:
+  demo:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: szenius/set-timezone@1f9716b0f7120e344f0c62bb7b1ee98819aefd42 # v2.0
+        with:
+          timezoneLinux: "Asia/Tokyo"
+      - run: date
+# 更新用の行（デモ当日にこの数字を書き換えてコミット）: 1
