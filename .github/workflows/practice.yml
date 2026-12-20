@@ -7,4 +7,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: PRのタイトルを表示
-        run: echo "${{ github.event.pull_request.title }}"
+        run: echo "${PR_TITLE}"
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
