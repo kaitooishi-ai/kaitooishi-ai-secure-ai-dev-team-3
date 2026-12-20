@@ -1,0 +1,10 @@
+name: practice
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+jobs:
+  greet:
+    runs-on: ubuntu-latest
+    steps:
+      - name: PRのタイトルを表示
+        run: echo "${{ github.event.pull_request.title }}"
