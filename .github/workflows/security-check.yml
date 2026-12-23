@@ -1,0 +1,65 @@
+# セキュリティ検査のワークフロー（演習1でコピーして使います）
+#
+# 置き場所：自分のブランチの .github/workflows/security-check.yml
+# 先頭の「.github」は点から始まります。
+#
+# PRを作ったとき・更新したときに、第2回の4つの見つけ方を4つの検査として実行します。
+name: セキュリティ検査
+
+on:
+  pull_request: # PRを作った・更新したとき
+
+permissions:
+  contents: read
+
+env:
+  COLUMNS: "200" # ログの失敗理由を途中で切らずに表示する
+
+jobs:
+  # 型A 目印：危険な書き方を、静的解析ツールが探す
+  bandit:
+    name: 型A 目印（危険な書き方）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install bandit==1.9.4
+      - run: bandit -r memo_app
+
+  # 型A 目印：パスワードやAPIキーらしき文字列の直書きを探す
+  secrets:
+    name: 型A 目印（鍵の直書き）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install detect-secrets==1.5.0
+      - run: git ls-files -z | xargs -0 detect-secrets-hook
+
+  # 型B 流れ・型C 仕様：攻撃の入力と仕様の条件を、アプリに実際に送って確かめる
+  test:
+    name: 型B・C テスト（攻撃の入力・仕様の条件）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install flask requests pytest freezegun
+      - run: pytest -v
+
+  # 型D コードの外：パッケージが実在するか、既知の脆弱性がないかを調べる
+  dependencies:
+    name: 型D 依存関係（パッケージ）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install pip-audit==2.10.1
+      - run: pip-audit -r requirements.txt
